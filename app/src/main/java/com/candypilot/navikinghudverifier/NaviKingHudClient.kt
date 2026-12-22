@@ -18,10 +18,6 @@ import android.os.RemoteException
  *
  * 透過直接呼叫 IBinder.transact() 與導航王 EngineService 的 HudAdapter 溝通，
  * 完全隔離原 APK，不需引用任何導航王 AIDL 或 JAR 檔案。
- *
- * v2 修正：
- * - 新增動態掃描機制 (queryIntentServices)，自動尋找車機上宣告 com.kingwaytek.hud 的實際套件與服務。
- * - 加入完整安裝環境診斷 Log，快速排查 bindService 回傳 false 的根因。
  */
 class NaviKingHudClient(
     private val context: Context,
@@ -129,90 +125,81 @@ class NaviKingHudClient(
             val registered = registerUpdateCallback(updateCallbackBinder)
             listener.onConnectionStateChanged(
                 true,
-                if (registered) "已連線並註冊每秒回呼 (Code 25)" else "已連線但註冊回呼失敗"
+                if (registered) "已連線導航王並註冊每秒回呼" else "已連線導航王但註冊回呼失敗"
             )
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             hudBinder = null
+            isBound = false
             listener.onConnectionStateChanged(false, "與導航王 Service 連線中斷")
         }
 
         override fun onBindingDied(name: ComponentName?) {
             hudBinder = null
+            isBound = false
             listener.onConnectionStateChanged(false, "導航王 Service Binding 已死亡 (onBindingDied)")
         }
 
         override fun onNullBinding(name: ComponentName?) {
             hudBinder = null
+            isBound = false
             listener.onConnectionStateChanged(false, "導航王回傳 Null Binding (請確認參數)")
         }
     }
 
     /**
-     * 掃描車機上所有符合 com.kingwaytek.hud / com.kingwaytek.action 的服務與已知導航王套件，
-     * 輸出詳細診斷 Log，並回傳找到的第一個目標 ComponentName。
+     * 掃描車機上所有符合 com.kingwaytek.hud 的服務
+     * @param verbose 是否輸出完整診斷日誌（背景自動重連輪詢時設為 false 避免洗版）
      */
-    fun diagnoseAndFindTarget(): ComponentName? {
-        listener.onLog("--- 開始診斷掃描 (Android API ${Build.VERSION.SDK_INT}) ---")
+    fun diagnoseAndFindTarget(verbose: Boolean = true): ComponentName? {
         val pm = context.packageManager
-
-        // 1. 掃描宣告 com.kingwaytek.hud 的 Service
         val hudServices = queryServicesCompat(pm, Intent(ACTION_HUD))
-        listener.onLog("掃描 Action [$ACTION_HUD] 找到 ${hudServices.size} 個服務：")
-        for (ri in hudServices) {
-            val si = ri.serviceInfo
-            listener.onLog(
-                "  -> pkg=${si.packageName}, cls=${si.name}, exported=${si.exported}, " +
-                    "enabled=${si.enabled}, perm=${si.permission ?: "none"}"
-            )
-        }
 
-        // 2. 若找不到 hud，改掃描 com.kingwaytek.action 確認是否有其他版本導航王
-        if (hudServices.isEmpty()) {
-            val commonServices = queryServicesCompat(pm, Intent(ACTION_COMMON))
-            listener.onLog("掃描 Action [$ACTION_COMMON] 找到 ${commonServices.size} 個服務：")
-            for (ri in commonServices) {
+        if (verbose) {
+            listener.onLog("--- 開始診斷掃描 (Android API ${Build.VERSION.SDK_INT}) ---")
+            listener.onLog("掃描 Action [$ACTION_HUD] 找到 ${hudServices.size} 個服務：")
+            for (ri in hudServices) {
                 val si = ri.serviceInfo
                 listener.onLog(
                     "  -> pkg=${si.packageName}, cls=${si.name}, exported=${si.exported}, " +
                         "enabled=${si.enabled}, perm=${si.permission ?: "none"}"
                 )
             }
-        }
-
-        // 3. 逐一檢查常見導航王套件是否安裝於本機
-        listener.onLog("檢查常見導航王套件安裝狀態：")
-        for (pkg in KNOWN_NAVIKING_PACKAGES) {
-            val versionInfo = getInstalledVersionCompat(pm, pkg)
-            if (versionInfo != null) {
-                listener.onLog("  [已安裝] $pkg ($versionInfo)")
+            if (hudServices.isEmpty()) {
+                val commonServices = queryServicesCompat(pm, Intent(ACTION_COMMON))
+                listener.onLog("掃描 Action [$ACTION_COMMON] 找到 ${commonServices.size} 個服務：")
+                for (ri in commonServices) {
+                    val si = ri.serviceInfo
+                    listener.onLog(
+                        "  -> pkg=${si.packageName}, cls=${si.name}, exported=${si.exported}, " +
+                            "enabled=${si.enabled}, perm=${si.permission ?: "none"}"
+                    )
+                }
             }
+            listener.onLog("檢查常見導航王套件安裝狀態：")
+            for (pkg in KNOWN_NAVIKING_PACKAGES) {
+                val versionInfo = getInstalledVersionCompat(pm, pkg)
+                if (versionInfo != null) {
+                    listener.onLog("  [已安裝] $pkg ($versionInfo)")
+                }
+            }
+            listener.onLog("--- 診斷掃描結束 ---")
         }
-        listener.onLog("--- 診斷掃描結束 ---")
 
-        // 優先回傳掃描到的第一個 exported=true 的 HUD 服務；否則回傳第一筆掃描結果
         val preferred = hudServices.firstOrNull { it.serviceInfo.exported } ?: hudServices.firstOrNull()
         return preferred?.serviceInfo?.let { ComponentName(it.packageName, it.name) }
     }
 
     /**
-     * 發起綁定導航王 EngineService（自動透過動態掃描定位實際安裝的套件與服務）
+     * 發起綁定導航王 EngineService
      */
-    fun bind(): Boolean {
-        if (isBound) {
-            listener.onLog("目前已經處於綁定狀態")
+    fun bind(verbose: Boolean = true): Boolean {
+        if (isConnected()) {
             return true
         }
-
-        val discoveredTarget = diagnoseAndFindTarget()
+        val discoveredTarget = diagnoseAndFindTarget(verbose = verbose)
         val targetComponent = discoveredTarget ?: ComponentName(DEFAULT_TARGET_PACKAGE, DEFAULT_TARGET_SERVICE)
-
-        if (discoveredTarget != null) {
-            listener.onLog("使用動態掃描結果進行綁定：${targetComponent.flattenToShortString()}")
-        } else {
-            listener.onLog("動態掃描未發現 $ACTION_HUD 服務，退回預設目標嘗試綁定：${targetComponent.flattenToShortString()}")
-        }
 
         val intent = Intent(ACTION_HUD).apply {
             component = targetComponent
@@ -222,9 +209,9 @@ class NaviKingHudClient(
         return try {
             val ok = context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
             isBound = ok
-            if (ok) {
-                listener.onLog("bindService 回傳 true，等待 onServiceConnected...")
-            } else {
+            if (ok && verbose) {
+                listener.onLog("bindService 已送出 (${targetComponent.flattenToShortString()})，等待回應...")
+            } else if (!ok && verbose) {
                 listener.onConnectionStateChanged(
                     false,
                     "bindService 回傳 false (target=${targetComponent.flattenToShortString()})"
@@ -232,10 +219,14 @@ class NaviKingHudClient(
             }
             ok
         } catch (e: SecurityException) {
-            listener.onConnectionStateChanged(false, "權限不足無法綁定 (SecurityException): ${e.message}")
+            if (verbose) {
+                listener.onConnectionStateChanged(false, "權限不足無法綁定: ${e.message}")
+            }
             false
         } catch (e: Exception) {
-            listener.onConnectionStateChanged(false, "綁定例外 (${e.javaClass.simpleName}): ${e.message}")
+            if (verbose) {
+                listener.onConnectionStateChanged(false, "綁定例外 (${e.javaClass.simpleName}): ${e.message}")
+            }
             false
         }
     }
@@ -245,7 +236,6 @@ class NaviKingHudClient(
      */
     fun unbind() {
         if (hudBinder != null) {
-            // 傳入 null 解除導航王內部的 EngineUpdatePreSecond 註冊
             registerUpdateCallback(null)
         }
         if (isBound) {
@@ -257,14 +247,12 @@ class NaviKingHudClient(
         }
         isBound = false
         hudBinder = null
-        listener.onConnectionStateChanged(false, "已手動斷開連線")
     }
 
     fun isConnected(): Boolean = hudBinder?.isBinderAlive == true
 
     /**
      * 一次拉取所有 HUD 關鍵欄位，回傳快照物件
-     * @param fetchBitmap 是否同時抓取路口放大圖（Bitmap 跨行程傳輸較耗頻寬，可視需求開關）
      */
     fun fetchSnapshot(fetchBitmap: Boolean): HudSnapshot? {
         val binder = hudBinder ?: return null
@@ -301,6 +289,7 @@ class NaviKingHudClient(
 
         return HudSnapshot(
             timestampMs = System.currentTimeMillis(),
+            source = "naviking",
             isEngineReady = isEngineReady,
             isGpsActive = isGpsActive,
             isNavigating = isNavigating,
@@ -423,7 +412,6 @@ class NaviKingHudClient(
             data.writeInterfaceToken(DESCRIPTOR_HUD_ADAPTER)
             binder.transact(code, data, reply, 0)
             reply.readException()
-            // AIDL 規則：先寫入 1 表示物件非空，0 表示 null
             if (reply.readInt() != 0) reader(reply) else null
         } catch (e: Exception) {
             null

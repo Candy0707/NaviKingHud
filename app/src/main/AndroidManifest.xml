@@ -1,6 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 網路與 UDP 廣播權限 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
+    <!-- 背景前景服務與開機自動啟動權限（避免 7862 車機系統殺背景） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
     <!--
         Android 11 (API 30) 以上受套件可見度 (Package Visibility) 限制：
         1. 宣告 <intent> 可讓 queryIntentServices() 動態掃描車機上任何版本的導航王 HUD 服務。
@@ -22,7 +34,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="NaviKing HUD 驗證器"
+        android:label="NaviKing HUD Bridge"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
@@ -35,6 +47,31 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+            背景前景服務：
+            - 常駐監測導航王 EngineService，跟隨導航王啟動自動掛載並廣播 UDP。
+            - 支援內建模擬器模式，方便先與 PC / Comma 裝置對接測試。
+        -->
+        <service
+            android:name=".HudBridgeService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 開機與導航王啟動廣播接收器：確保車機通電後自動拉起背景橋接服務 -->
+        <receiver
+            android:name=".AutoStartReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="com.kingwaytek.naviking.hud.naviking_start" />
+                <action android:name="com.kingwaytek.naviking.hud.refresh" />
+            </intent-filter>
+        </receiver>
 
     </application>
 </manifest>

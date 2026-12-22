@@ -2,6 +2,8 @@ package com.candypilot.navikinghudverifier
 
 import android.graphics.Bitmap
 import android.os.Parcel
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * 對應導航王 com.kingwaytek.engine.struct.RouteData (HudAdapter Transaction 5)
@@ -119,10 +121,11 @@ data class HudSectionCameraInfo(
 }
 
 /**
- * 每次從導航王拉取的完整 HUD 快照資料
+ * 每次從導航王或模擬器產生的完整 HUD 快照資料
  */
 data class HudSnapshot(
     val timestampMs: Long,
+    val source: String, // "naviking" 或 "simulator"
     val isEngineReady: Boolean,
     val isGpsActive: Boolean,
     val isNavigating: Boolean,
@@ -143,3 +146,190 @@ data class HudSnapshot(
     val displayMode: Int,
     val junctionBitmap: Bitmap?
 )
+
+/**
+ * 圖像獨立分片傳輸的中繼資訊（寫入 JSON 供接收端同步重組，不含 Base64 像素資料）
+ */
+data class HudImageMeta(
+    val format: String,
+    val width: Int,
+    val height: Int,
+    val totalBytes: Int,
+    val chunkCount: Int,
+    val imageSeq: Int
+)
+
+/**
+ * 將 HudSnapshot 序列化為純語意字串 JSON（不包含任何 mode / type 數字代號欄位）
+ */
+object HudJsonSerializer {
+
+    /**
+     * 將路口圖原始整數代碼轉為可讀字串
+     */
+    fun mapJunctionViewLabel(rawCode: Int): String = when (rawCode) {
+        1 -> "ext_view"
+        6 -> "junction_3d"
+        else -> "none"
+    }
+
+    /**
+     * 將顯示主題原始整數代碼轉為可讀字串
+     */
+    fun mapThemeLabel(rawCode: Int): String = when (rawCode) {
+        0 -> "day"
+        1 -> "day"
+        2 -> "night"
+        else -> "auto"
+    }
+
+    /**
+     * 將固定測速 CPF_Type 整數代碼轉為可讀字串
+     * 導航王無測速時回傳 -999
+     */
+    fun mapFixedCameraLabel(rawCode: Int): String = when (rawCode) {
+        0 -> "fixed_speed_camera"
+        1 -> "fixed_speed_camera"
+        2 -> "red_light_camera"
+        3 -> "mobile_speed_camera"
+        4 -> "elevated_speed_camera"
+        5 -> "highway_speed_camera"
+        else -> "speed_camera_$rawCode"
+    }
+
+    /**
+     * 將區間測速代碼轉為可讀字串
+     */
+    fun mapSectionCameraLabel(sc: HudSectionCameraInfo): String {
+        return if (sc.isTunnelMode) "tunnel_section_speed_camera" else "section_speed_camera"
+    }
+
+    /**
+     * 將科技執法代碼與位元遮罩轉為可讀字串清單
+     */
+    fun mapAiCameraLabel(ai: HudAiCameraInfo): String {
+        return "tech_enforcement_${ai.type}"
+    }
+
+    fun mapAiViolationTags(bits: Long): List<String> {
+        if (bits == 0L) return listOf("general_enforcement")
+        val tags = mutableListOf<String>()
+        for (bit in 0 until 32) {
+            if ((bits and (1L shl bit)) != 0L) {
+                tags.add("rule_bit_$bit")
+            }
+        }
+        return if (tags.isEmpty()) listOf("general_enforcement") else tags
+    }
+
+    /**
+     * 產生準備透過 UDP 廣播的 JSON 字串
+     * 注意：所有欄位皆避免使用 mode / type，全面改用語意字串描述。
+     */
+    fun toJsonString(
+        snapshot: HudSnapshot,
+        seq: Int,
+        imageMeta: HudImageMeta?
+    ): String {
+        val root = JSONObject()
+        root.put("version", "1.0")
+        root.put("seq", seq)
+        root.put("ts_ms", snapshot.timestampMs)
+        root.put("source", snapshot.source)
+
+        // 系統與導航狀態
+        val stateObj = JSONObject().apply {
+            put("engine_ready", snapshot.isEngineReady)
+            put("gps_active", snapshot.isGpsActive)
+            put("navigating", snapshot.isNavigating)
+            put("junction_view", mapJunctionViewLabel(snapshot.junctionMode))
+            put("theme", mapThemeLabel(snapshot.displayMode))
+        }
+        root.put("state", stateObj)
+
+        // 車速與當前道路資訊
+        val motionObj = JSONObject().apply {
+            put("speed_kph", snapshot.currentSpeed)
+            put("speed_limit_kph", snapshot.roadSpeedLimit)
+            put("road_name", snapshot.currentRoadName)
+            put("city_name", snapshot.cityName)
+        }
+        root.put("motion", motionObj)
+
+        // 轉向與剩餘路徑資訊
+        if (snapshot.routeData != null) {
+            val routeObj = JSONObject().apply {
+                put("near_cross_dist_m", snapshot.routeData.nearCrossDist)
+                put("turn_icon", snapshot.routeData.turnResName)
+                put("next_road_name", snapshot.routeData.nextRoadName)
+                put("remain_dist_m", snapshot.remainDist)
+                put("remain_time_s", snapshot.remainTime)
+                put("eta_time", snapshot.etaTime)
+                put("entry_remain_dist_m", snapshot.entryRemainDist)
+            }
+            root.put("route", routeObj)
+        } else {
+            root.put("route", JSONObject.NULL)
+        }
+
+        // 固定測速照相（-999 表示無測速）
+        if (snapshot.fixedCameraType != -999 && snapshot.fixedCameraDist > 0) {
+            val fixedObj = JSONObject().apply {
+                put("camera", mapFixedCameraLabel(snapshot.fixedCameraType))
+                put("dist_m", snapshot.fixedCameraDist)
+            }
+            root.put("fixed_camera", fixedObj)
+        } else {
+            root.put("fixed_camera", JSONObject.NULL)
+        }
+
+        // 區間測速
+        val sc = snapshot.sectionCameraInfo
+        if (sc != null) {
+            val secObj = JSONObject().apply {
+                put("camera", mapSectionCameraLabel(sc))
+                put("limit_kph", sc.limit)
+                put("average_speed_kph", sc.averageSpeed)
+                put("advisory_speed_kph", sc.advisorySpeed)
+                put("remain_to_start_m", sc.remainDistanceToStart)
+                put("remain_to_end_m", sc.remainDistanceToEnd)
+                put("section_dist_m", sc.sectionDistance)
+                put("is_tunnel", sc.isTunnelMode)
+                put("is_speeding", sc.isSpeeding)
+            }
+            root.put("section_camera", secObj)
+        } else {
+            root.put("section_camera", JSONObject.NULL)
+        }
+
+        // 科技執法
+        val ai = snapshot.aiCameraInfo
+        if (ai != null) {
+            val aiObj = JSONObject().apply {
+                put("camera", mapAiCameraLabel(ai))
+                put("dist_m", ai.remainDist)
+                put("violations", JSONArray(mapAiViolationTags(ai.cameraTypeBits)))
+            }
+            root.put("ai_camera", aiObj)
+        } else {
+            root.put("ai_camera", JSONObject.NULL)
+        }
+
+        // 獨立分片圖像同步中繼資料（圖像本身不塞進 JSON，由 NKIM 二進位封包同步傳送）
+        if (imageMeta != null) {
+            val imgObj = JSONObject().apply {
+                put("format", imageMeta.format)
+                put("width", imageMeta.width)
+                put("height", imageMeta.height)
+                put("bytes", imageMeta.totalBytes)
+                put("chunks", imageMeta.chunkCount)
+                put("image_seq", imageMeta.imageSeq)
+            }
+            root.put("image", imgObj)
+        } else {
+            root.put("image", JSONObject.NULL)
+        }
+
+        return root.toString()
+    }
+}
