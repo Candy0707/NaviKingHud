@@ -1,4 +1,4 @@
-package com.candypilot.navikinghudverifier
+package com.candypilot.NaviKingHud
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -58,10 +58,10 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
         private const val KEY_SIMULATOR = "simulator_enabled"
         private const val KEY_SEND_IMAGE = "send_image_enabled"
 
-        const val ACTION_START = "com.candypilot.navikinghudverifier.ACTION_START"
-        const val ACTION_STOP = "com.candypilot.navikinghudverifier.ACTION_STOP"
-        const val ACTION_SET_CONFIG = "com.candypilot.navikinghudverifier.ACTION_SET_CONFIG"
-        const val ACTION_TRIGGER_SCAN = "com.candypilot.navikinghudverifier.ACTION_TRIGGER_SCAN"
+        const val ACTION_START = "com.candypilot.NaviKingHud.ACTION_START"
+        const val ACTION_STOP = "com.candypilot.NaviKingHud.ACTION_STOP"
+        const val ACTION_SET_CONFIG = "com.candypilot.NaviKingHud.ACTION_SET_CONFIG"
+        const val ACTION_TRIGGER_SCAN = "com.candypilot.NaviKingHud.ACTION_TRIGGER_SCAN"
         const val EXTRA_SIMULATOR = "extra_simulator"
         const val EXTRA_SEND_IMAGE = "extra_send_image"
         const val EXTRA_REASON = "extra_reason"

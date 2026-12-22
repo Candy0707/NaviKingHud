@@ -55,7 +55,7 @@ class ReceiverActivity : Activity(), UdpHudReceiverEngine.Listener {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         otaUpdater = OtaUpdater(this) { msg -> runOnUiThread { appendLog(msg) } }
-        receiverEngine = UdpHudReceiverEngine(port = 5566, listener = this)
+        receiverEngine = UdpHudReceiverEngine(listenPort = 5566, listener = this)
 
         setContentView(buildUi())
         acquireMulticastLock()

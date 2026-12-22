@@ -1,4 +1,4 @@
-package com.candypilot.navikinghudverifier
+package com.candypilot.NaviKingHud
 
 import android.app.Activity
 import android.app.AlertDialog

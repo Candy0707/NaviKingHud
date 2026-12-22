@@ -22,7 +22,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - 依據 seq 嚴格對齊 JSON 與完整 JPEG 圖像後再回呼給 GUI 渲染
  */
 class UdpHudReceiverEngine(
-    private val port: Int = 5566,
+    // 使用 listenPort 命名，避免在 DatagramSocket.apply {} 內被 DatagramSocket.getPort() (-1) 遮蔽
+    private val listenPort: Int = 5566,
     private val listener: Listener
 ) {
     interface Listener {
@@ -101,10 +102,11 @@ class UdpHudReceiverEngine(
                 broadcast = true
                 receiveBufferSize = 512 * 1024
                 soTimeout = 300
-                bind(InetSocketAddress(port))
+                // 明確綁定外部傳入的 listenPort (預設 5566)，避免誤取 DatagramSocket.getPort() 回傳 -1
+                bind(InetSocketAddress(listenPort))
             }
             socket = sock
-            listener.onLog("開始監聽 UDP Broadcast 0.0.0.0:$port ...")
+            listener.onLog("開始監聽 UDP Broadcast 0.0.0.0:$listenPort ...")
 
             val buf = ByteArray(65535)
             val packet = DatagramPacket(buf, buf.size)

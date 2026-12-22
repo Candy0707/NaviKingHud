@@ -1,4 +1,4 @@
-package com.candypilot.navikinghudverifier
+package com.candypilot.NaviKingHud
 
 import android.content.BroadcastReceiver
 import android.content.Context

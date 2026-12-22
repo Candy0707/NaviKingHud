@@ -1,4 +1,4 @@
-package com.candypilot.navikinghudverifier
+package com.candypilot.NaviKingHud
 
 import android.graphics.Bitmap
 import java.io.ByteArrayOutputStream

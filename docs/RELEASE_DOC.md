@@ -4,7 +4,7 @@
 
 | APK 檔案 | 用途 | 套件名稱 |
 | :--- | :--- | :--- |
-| **NaviKingHudBridge** | 車機端背景橋接服務：自動跟隨導航王（`a5i_3d.plus`）並透過 UDP Broadcast (Port `5566`) 廣播導航資料與高品質路口圖；內建 1Hz 模擬器。 | `com.candypilot.navikinghudverifier` |
+| **NaviKingHudBridge** | 車機端背景橋接服務：自動跟隨導航王（`a5i_3d.plus`）並透過 UDP Broadcast (Port `5566`) 廣播導航資料與高品質路口圖；內建 1Hz 模擬器。 | `com.candypilot.NaviKingHud` |
 | **NaviKingHudReceiver** | Android 端 UDP 接收測試 GUI：監聽 Port `5566`，即時同步顯示車速、速限、轉向、測速警示與高品質路口圖，方便手機／副螢幕直接驗證。 | `com.candypilot.navikinghudreceiver` |
 
 ### UDP 廣播與同步協議（Port `5566`）

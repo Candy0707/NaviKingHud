@@ -12,11 +12,11 @@ val githubRepo = System.getenv("GITHUB_REPOSITORY")
     ?: ""
 
 android {
-    namespace = "com.candypilot.navikinghudverifier"
+    namespace = "com.candypilot.NaviKingHud"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.candypilot.navikinghudverifier"
+        applicationId = "com.candypilot.NaviKingHud"
         minSdk = 23
         targetSdk = 34
         versionCode = appVersionCode
