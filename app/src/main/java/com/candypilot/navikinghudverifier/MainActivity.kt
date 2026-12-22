@@ -26,10 +26,8 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * NaviKing HUD Bridge 控制與驗證畫面 (v1.2.0)
- *
- * 介面僅作為監控與設定控制台，實際的導航王連線、模擬器與 UDP 廣播皆由
- * HudBridgeService 在背景前景服務中獨立運作。
+ * NaviKing HUD Bridge 控制與驗證畫面
+ * 內建 GitHub Release OTA 自動更新檢查。
  */
 class MainActivity : Activity(), HudBridgeService.UiObserver {
 
@@ -40,6 +38,7 @@ class MainActivity : Activity(), HudBridgeService.UiObserver {
     private lateinit var ivJunction: ImageView
     private lateinit var cbSimulator: CheckBox
     private lateinit var cbSendImage: CheckBox
+    private lateinit var otaUpdater: OtaUpdater
 
     private var suppressCheckEvents = false
 
@@ -47,11 +46,13 @@ class MainActivity : Activity(), HudBridgeService.UiObserver {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        otaUpdater = OtaUpdater(this) { msg -> HudBridgeService.appendLog(msg) }
         setContentView(buildUi())
         requestNotificationPermissionIfNeeded()
 
-        // 打開控制台時自動確保背景服務已啟動
+        // 打開控制台時自動確保背景服務已啟動，並靜默檢查 OTA 更新
         HudBridgeService.startService(applicationContext, reason = "activity_open")
+        otaUpdater.checkForUpdates(silentIfLatest = true)
     }
 
     override fun onStart() {
@@ -64,6 +65,11 @@ class MainActivity : Activity(), HudBridgeService.UiObserver {
         HudBridgeService.removeObserver(this)
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        otaUpdater.shutdown()
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -72,9 +78,6 @@ class MainActivity : Activity(), HudBridgeService.UiObserver {
         }
     }
 
-    /**
-     * 引導將 App 加入系統電池最佳化白名單，降低車機殺背景機率
-     */
     private fun requestIgnoreBatteryOptimization() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val pm = getSystemService(PowerManager::class.java)
@@ -101,7 +104,7 @@ class MainActivity : Activity(), HudBridgeService.UiObserver {
         }
 
         val tvTitle = TextView(this).apply {
-            text = "NaviKing HUD Bridge v1.2.0 (UDP 5566)"
+            text = "NaviKing HUD Bridge v${BuildConfig.VERSION_NAME} (UDP 5566)"
             setTextColor(Color.parseColor("#00E5FF"))
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
@@ -148,6 +151,10 @@ class MainActivity : Activity(), HudBridgeService.UiObserver {
             text = "防殺白名單"
             setOnClickListener { requestIgnoreBatteryOptimization() }
         }
+        val btnOta = Button(this).apply {
+            text = "檢查更新"
+            setOnClickListener { otaUpdater.checkForUpdates(silentIfLatest = false) }
+        }
         val btnCopyLog = Button(this).apply {
             text = "複製 Log"
             setOnClickListener { copyAllLogsToClipboard() }
@@ -157,6 +164,7 @@ class MainActivity : Activity(), HudBridgeService.UiObserver {
         btnRow.addView(btnStop)
         btnRow.addView(btnScan)
         btnRow.addView(btnKeepAlive)
+        btnRow.addView(btnOta)
         btnRow.addView(btnCopyLog)
 
         root.addView(HorizontalScrollView(this).apply {
@@ -164,7 +172,7 @@ class MainActivity : Activity(), HudBridgeService.UiObserver {
             addView(btnRow)
         })
 
-        // 開關列（模擬模式 / 高品質獨立分片圖像）
+        // 開關列
         val switchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -205,7 +213,7 @@ class MainActivity : Activity(), HudBridgeService.UiObserver {
         ).apply { topMargin = 8 }
         root.addView(ivJunction, imgParams)
 
-        // JSON 預覽區（支援自由選取複製）
+        // JSON 預覽區
         tvJsonPreview = TextView(this).apply {
             text = "等待 UDP JSON 廣播資料..."
             setTextColor(Color.parseColor("#E0E0E0"))
@@ -221,7 +229,7 @@ class MainActivity : Activity(), HudBridgeService.UiObserver {
         ).apply { topMargin = 14 }
         root.addView(tvJsonPreview, jsonParams)
 
-        // 即時 Log 區（支援自由選取複製）
+        // 即時 Log 區
         tvLog = TextView(this).apply {
             text = ""
             setTextColor(Color.parseColor("#A5D6A7"))
@@ -262,8 +270,6 @@ class MainActivity : Activity(), HudBridgeService.UiObserver {
         clipboard.setPrimaryClip(ClipData.newPlainText("NaviKingHudBridgeLog", content))
         Toast.makeText(this, "已複製完整 Log 與 JSON 至剪貼簿", Toast.LENGTH_SHORT).show()
     }
-
-    // ==================== HudBridgeService.UiObserver ====================
 
     override fun onServiceStateUpdated(state: HudBridgeService.BridgeRuntimeState) {
         runOnUiThread {

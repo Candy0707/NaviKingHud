@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "NaviKingHudVerifier"
-include(":app")
+rootProject.name = "NaviKingHudSuite"
+include(":app", ":receiver")

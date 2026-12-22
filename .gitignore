@@ -5,9 +5,11 @@
 .DS_Store
 /build
 /app/build
+/receiver/build
 /captures
 .externalNativeBuild
 .cxx
 __pycache__/
 *.pyc
 latest_junction.jpg
+release_notes.md

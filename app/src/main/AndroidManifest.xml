@@ -6,18 +6,15 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
-    <!-- 背景前景服務與開機自動啟動權限（避免 7862 車機系統殺背景） -->
+    <!-- 背景前景服務、開機自啟與 OTA 安裝權限 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!--
-        Android 11 (API 30) 以上受套件可見度 (Package Visibility) 限制：
-        1. 宣告 <intent> 可讓 queryIntentServices() 動態掃描車機上任何版本的導航王 HUD 服務。
-        2. 同步列出常見導航王套件名稱，方便診斷檢查安裝狀態與版本資訊。
-    -->
+    <!-- Android 11+ 套件可見度宣告：支援動態掃描導航王 HUD 服務 -->
     <queries>
         <intent>
             <action android:name="com.kingwaytek.hud" />
@@ -48,18 +45,14 @@
             </intent-filter>
         </activity>
 
-        <!--
-            背景前景服務：
-            - 常駐監測導航王 EngineService，跟隨導航王啟動自動掛載並廣播 UDP。
-            - 支援內建模擬器模式，方便先與 PC / Comma 裝置對接測試。
-        -->
+        <!-- 背景前景服務：常駐跟隨導航王與 UDP 廣播 -->
         <service
             android:name=".HudBridgeService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- 開機與導航王啟動廣播接收器：確保車機通電後自動拉起背景橋接服務 -->
+        <!-- 開機與導航王啟動廣播接收器 -->
         <receiver
             android:name=".AutoStartReceiver"
             android:enabled="true"
@@ -72,6 +65,17 @@
                 <action android:name="com.kingwaytek.naviking.hud.refresh" />
             </intent-filter>
         </receiver>
+
+        <!-- OTA APK 覆蓋安裝用 FileProvider -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 </manifest>
