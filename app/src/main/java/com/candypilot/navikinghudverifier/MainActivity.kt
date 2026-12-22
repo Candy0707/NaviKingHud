@@ -1,6 +1,9 @@
 package com.candypilot.navikinghudverifier
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -8,10 +11,12 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -19,7 +24,12 @@ import java.util.concurrent.Executors
 
 /**
  * 導航王 HUD 驗證主畫面
- * 採高對比深色介面，適合在 7862 車機上直接檢視所有 AIDL 回傳欄位。
+ * 採高對比深色介面，適合在 7862 車機上直接檢視所有 AIDL 回傳欄位與診斷 Log。
+ *
+ * v2 修正：
+ * - 新增「掃描服務」與「複製 Log」按鈕（一鍵寫入剪貼簿並跳出 Toast 提示）。
+ * - 數據區與 Log 區皆開啟 setTextIsSelectable(true)，支援長按自由選取複製。
+ * - 按鈕列改用 HorizontalScrollView 包覆，避免窄螢幕車機按鈕被裁切。
  */
 class MainActivity : Activity(), NaviKingHudClient.Listener {
 
@@ -33,7 +43,8 @@ class MainActivity : Activity(), NaviKingHudClient.Listener {
     private lateinit var ivJunction: ImageView
     private lateinit var cbFetchBitmap: CheckBox
 
-    private val logBuffer = ArrayDeque<String>(30)
+    // 加大 Log 緩衝上限至 200 行，確保完整保留診斷掃描結果
+    private val logBuffer = ArrayDeque<String>(200)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,7 +54,7 @@ class MainActivity : Activity(), NaviKingHudClient.Listener {
         hudClient = NaviKingHudClient(this, this)
         setContentView(buildUi())
 
-        appendLog("驗證器已啟動，請先開啟導航王後點擊「連線」")
+        appendLog("驗證器 v1.1.0 已啟動，請先開啟導航王後點擊「連線」或「掃描服務」")
     }
 
     override fun onDestroy() {
@@ -64,7 +75,7 @@ class MainActivity : Activity(), NaviKingHudClient.Listener {
 
         // 標題與狀態列
         val tvTitle = TextView(this).apply {
-            text = "NaviKing HUD AIDL 驗證器"
+            text = "NaviKing HUD AIDL 驗證器 v1.1.0"
             setTextColor(Color.parseColor("#00E5FF"))
             textSize = 20f
             setTypeface(null, Typeface.BOLD)
@@ -76,10 +87,11 @@ class MainActivity : Activity(), NaviKingHudClient.Listener {
             setTextColor(Color.parseColor("#FFAB40"))
             textSize = 15f
             setPadding(0, 8, 0, 16)
+            setTextIsSelectable(true)
         }
         root.addView(tvStatus)
 
-        // 控制按鈕列
+        // 控制按鈕列（外層加 HorizontalScrollView 防止螢幕過窄擠壓）
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -93,9 +105,17 @@ class MainActivity : Activity(), NaviKingHudClient.Listener {
             text = "斷線"
             setOnClickListener { hudClient.unbind() }
         }
+        val btnScan = Button(this).apply {
+            text = "掃描服務"
+            setOnClickListener { hudClient.diagnoseAndFindTarget() }
+        }
         val btnPull = Button(this).apply {
             text = "手動拉取"
             setOnClickListener { pullAndRender() }
+        }
+        val btnCopyLog = Button(this).apply {
+            text = "複製 Log"
+            setOnClickListener { copyAllLogsToClipboard() }
         }
         cbFetchBitmap = CheckBox(this).apply {
             text = "抓取路口圖"
@@ -105,11 +125,18 @@ class MainActivity : Activity(), NaviKingHudClient.Listener {
 
         btnRow.addView(btnBind)
         btnRow.addView(btnUnbind)
+        btnRow.addView(btnScan)
         btnRow.addView(btnPull)
+        btnRow.addView(btnCopyLog)
         btnRow.addView(cbFetchBitmap)
-        root.addView(btnRow)
 
-        // 數據顯示區 (等寬字體方便對齊檢視)
+        val btnScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = true
+            addView(btnRow)
+        }
+        root.addView(btnScroll)
+
+        // 數據顯示區 (等寬字體方便對齊檢視，支援長按選取複製)
         tvData = TextView(this).apply {
             text = "等待導航王 HUD 資料..."
             setTextColor(Color.parseColor("#E0E0E0"))
@@ -117,6 +144,7 @@ class MainActivity : Activity(), NaviKingHudClient.Listener {
             textSize = 14f
             typeface = Typeface.MONOSPACE
             setPadding(20, 20, 20, 20)
+            setTextIsSelectable(true)
         }
         val dataParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -135,7 +163,7 @@ class MainActivity : Activity(), NaviKingHudClient.Listener {
         ).apply { topMargin = 16 }
         root.addView(ivJunction, imgParams)
 
-        // 即時 Log 區
+        // 即時 Log 區（支援長按選取複製）
         tvLog = TextView(this).apply {
             text = ""
             setTextColor(Color.parseColor("#A5D6A7"))
@@ -143,6 +171,7 @@ class MainActivity : Activity(), NaviKingHudClient.Listener {
             textSize = 12f
             typeface = Typeface.MONOSPACE
             setPadding(16, 16, 16, 16)
+            setTextIsSelectable(true)
         }
         val logParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -154,6 +183,29 @@ class MainActivity : Activity(), NaviKingHudClient.Listener {
             setBackgroundColor(Color.parseColor("#121212"))
             addView(root)
         }
+    }
+
+    /**
+     * 將目前狀態、數據摘要與完整 Log 一鍵複製至系統剪貼簿
+     */
+    private fun copyAllLogsToClipboard() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (clipboard == null) {
+            Toast.makeText(this, "無法取得系統剪貼簿服務", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val content = buildString {
+            appendLine(tvStatus.text)
+            appendLine()
+            appendLine("=== 診斷 Log ===")
+            appendLine(logBuffer.joinToString("\n"))
+            appendLine()
+            appendLine("=== 目前 HUD 數據 ===")
+            appendLine(tvData.text)
+        }
+        val clip = ClipData.newPlainText("NaviKingHudVerifierLog", content)
+        clipboard.setPrimaryClip(clip)
+        Toast.makeText(this, "已複製完整 Log 至剪貼簿", Toast.LENGTH_SHORT).show()
     }
 
     // ==================== NaviKingHudClient.Listener ====================
@@ -262,7 +314,7 @@ class MainActivity : Activity(), NaviKingHudClient.Listener {
 
     private fun appendLog(msg: String) {
         val line = "[${timeFormat.format(Date())}] $msg"
-        if (logBuffer.size >= 25) {
+        if (logBuffer.size >= 200) {
             logBuffer.removeFirst()
         }
         logBuffer.addLast(line)

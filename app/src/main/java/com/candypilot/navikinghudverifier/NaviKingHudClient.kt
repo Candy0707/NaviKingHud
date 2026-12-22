@@ -4,17 +4,24 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.os.Binder
+import android.os.Build
 import android.os.IBinder
 import android.os.Parcel
 import android.os.RemoteException
 
 /**
- * 導航王 (com.kingwaytek.a5i_3d.plus) HUD AIDL 零依賴直連客戶端
+ * 導航王 (com.kingwaytek.*) HUD AIDL 零依賴直連客戶端
  *
  * 透過直接呼叫 IBinder.transact() 與導航王 EngineService 的 HudAdapter 溝通，
  * 完全隔離原 APK，不需引用任何導航王 AIDL 或 JAR 檔案。
+ *
+ * v2 修正：
+ * - 新增動態掃描機制 (queryIntentServices)，自動尋找車機上宣告 com.kingwaytek.hud 的實際套件與服務。
+ * - 加入完整安裝環境診斷 Log，快速排查 bindService 回傳 false 的根因。
  */
 class NaviKingHudClient(
     private val context: Context,
@@ -28,10 +35,20 @@ class NaviKingHudClient(
     }
 
     companion object {
-        // 目標導航王套件與服務資訊
-        const val TARGET_PACKAGE = "com.kingwaytek.a5i_3d.plus"
-        const val TARGET_SERVICE = "com.kingwaytek.service.EngineService"
+        // 預設目標導航王套件與服務資訊（當動態掃描找不到時作為備援嘗試）
+        const val DEFAULT_TARGET_PACKAGE = "com.kingwaytek.a5i_3d.plus"
+        const val DEFAULT_TARGET_SERVICE = "com.kingwaytek.service.EngineService"
         const val ACTION_HUD = "com.kingwaytek.hud"
+        const val ACTION_COMMON = "com.kingwaytek.action"
+
+        // 診斷用：常見導航王套件名稱清單
+        private val KNOWN_NAVIKING_PACKAGES = listOf(
+            "com.kingwaytek.a5i_3d.plus",
+            "com.kingwaytek.a5i_3d",
+            "com.kingwaytek.navikinga6",
+            "com.kingwaytek.naviking3d",
+            "com.kingwaytek.naviking.n5"
+        )
 
         // EngineService.onBind 驗證 HUD 來源的必要 Extra
         const val EXTRA_BIND_FROM = "BindServiceFrom"
@@ -107,7 +124,8 @@ class NaviKingHudClient(
                 return
             }
             hudBinder = service
-            listener.onLog("已取得 HudAdapter IBinder，開始註冊每秒更新回呼...")
+            listener.onLog("onServiceConnected: ${name?.flattenToShortString()}")
+            listener.onLog("已取得 HudAdapter IBinder (descriptor=${safeGetInterfaceDescriptor(service)})，開始註冊每秒回呼...")
             val registered = registerUpdateCallback(updateCallbackBinder)
             listener.onConnectionStateChanged(
                 true,
@@ -132,31 +150,92 @@ class NaviKingHudClient(
     }
 
     /**
-     * 發起綁定導航王 EngineService
+     * 掃描車機上所有符合 com.kingwaytek.hud / com.kingwaytek.action 的服務與已知導航王套件，
+     * 輸出詳細診斷 Log，並回傳找到的第一個目標 ComponentName。
+     */
+    fun diagnoseAndFindTarget(): ComponentName? {
+        listener.onLog("--- 開始診斷掃描 (Android API ${Build.VERSION.SDK_INT}) ---")
+        val pm = context.packageManager
+
+        // 1. 掃描宣告 com.kingwaytek.hud 的 Service
+        val hudServices = queryServicesCompat(pm, Intent(ACTION_HUD))
+        listener.onLog("掃描 Action [$ACTION_HUD] 找到 ${hudServices.size} 個服務：")
+        for (ri in hudServices) {
+            val si = ri.serviceInfo
+            listener.onLog(
+                "  -> pkg=${si.packageName}, cls=${si.name}, exported=${si.exported}, " +
+                    "enabled=${si.enabled}, perm=${si.permission ?: "none"}"
+            )
+        }
+
+        // 2. 若找不到 hud，改掃描 com.kingwaytek.action 確認是否有其他版本導航王
+        if (hudServices.isEmpty()) {
+            val commonServices = queryServicesCompat(pm, Intent(ACTION_COMMON))
+            listener.onLog("掃描 Action [$ACTION_COMMON] 找到 ${commonServices.size} 個服務：")
+            for (ri in commonServices) {
+                val si = ri.serviceInfo
+                listener.onLog(
+                    "  -> pkg=${si.packageName}, cls=${si.name}, exported=${si.exported}, " +
+                        "enabled=${si.enabled}, perm=${si.permission ?: "none"}"
+                )
+            }
+        }
+
+        // 3. 逐一檢查常見導航王套件是否安裝於本機
+        listener.onLog("檢查常見導航王套件安裝狀態：")
+        for (pkg in KNOWN_NAVIKING_PACKAGES) {
+            val versionInfo = getInstalledVersionCompat(pm, pkg)
+            if (versionInfo != null) {
+                listener.onLog("  [已安裝] $pkg ($versionInfo)")
+            }
+        }
+        listener.onLog("--- 診斷掃描結束 ---")
+
+        // 優先回傳掃描到的第一個 exported=true 的 HUD 服務；否則回傳第一筆掃描結果
+        val preferred = hudServices.firstOrNull { it.serviceInfo.exported } ?: hudServices.firstOrNull()
+        return preferred?.serviceInfo?.let { ComponentName(it.packageName, it.name) }
+    }
+
+    /**
+     * 發起綁定導航王 EngineService（自動透過動態掃描定位實際安裝的套件與服務）
      */
     fun bind(): Boolean {
         if (isBound) {
             listener.onLog("目前已經處於綁定狀態")
             return true
         }
+
+        val discoveredTarget = diagnoseAndFindTarget()
+        val targetComponent = discoveredTarget ?: ComponentName(DEFAULT_TARGET_PACKAGE, DEFAULT_TARGET_SERVICE)
+
+        if (discoveredTarget != null) {
+            listener.onLog("使用動態掃描結果進行綁定：${targetComponent.flattenToShortString()}")
+        } else {
+            listener.onLog("動態掃描未發現 $ACTION_HUD 服務，退回預設目標嘗試綁定：${targetComponent.flattenToShortString()}")
+        }
+
         val intent = Intent(ACTION_HUD).apply {
-            component = ComponentName(TARGET_PACKAGE, TARGET_SERVICE)
+            component = targetComponent
             putExtra(EXTRA_BIND_FROM, EXTRA_BIND_VALUE)
         }
+
         return try {
             val ok = context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
             isBound = ok
             if (ok) {
-                listener.onLog("bindService 已送出，等待導航王回應...")
+                listener.onLog("bindService 回傳 true，等待 onServiceConnected...")
             } else {
-                listener.onConnectionStateChanged(false, "bindService 回傳 false（請確認已安裝導航王且版本相符）")
+                listener.onConnectionStateChanged(
+                    false,
+                    "bindService 回傳 false (target=${targetComponent.flattenToShortString()})"
+                )
             }
             ok
         } catch (e: SecurityException) {
-            listener.onConnectionStateChanged(false, "權限不足無法綁定: ${e.message}")
+            listener.onConnectionStateChanged(false, "權限不足無法綁定 (SecurityException): ${e.message}")
             false
         } catch (e: Exception) {
-            listener.onConnectionStateChanged(false, "綁定例外: ${e.message}")
+            listener.onConnectionStateChanged(false, "綁定例外 (${e.javaClass.simpleName}): ${e.message}")
             false
         }
     }
@@ -242,6 +321,42 @@ class NaviKingHudClient(
             displayMode = displayMode,
             junctionBitmap = bitmap
         )
+    }
+
+    // ==================== PackageManager 相容輔助方法 ====================
+
+    @Suppress("DEPRECATION")
+    private fun queryServicesCompat(pm: PackageManager, intent: Intent): List<ResolveInfo> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentServices(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_ALL.toLong()))
+        } else {
+            pm.queryIntentServices(intent, PackageManager.MATCH_ALL)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getInstalledVersionCompat(pm: PackageManager, packageName: String): String? {
+        return try {
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                pm.getPackageInfo(packageName, 0)
+            }
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else pi.versionCode.toLong()
+            "v${pi.versionName} / code=$code"
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        } catch (e: Exception) {
+            "查詢例外: ${e.message}"
+        }
+    }
+
+    private fun safeGetInterfaceDescriptor(binder: IBinder): String {
+        return try {
+            binder.interfaceDescriptor ?: "null"
+        } catch (e: Exception) {
+            "error:${e.message}"
+        }
     }
 
     // ==================== 底層 Binder Transact 封裝 ====================

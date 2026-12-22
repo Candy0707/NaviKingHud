@@ -1,10 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Android 11 (API 30) 以上必須宣告目標套件，否則 bindService 會找不到導航王 -->
+    <!--
+        Android 11 (API 30) 以上受套件可見度 (Package Visibility) 限制：
+        1. 宣告 <intent> 可讓 queryIntentServices() 動態掃描車機上任何版本的導航王 HUD 服務。
+        2. 同步列出常見導航王套件名稱，方便診斷檢查安裝狀態與版本資訊。
+    -->
     <queries>
+        <intent>
+            <action android:name="com.kingwaytek.hud" />
+        </intent>
+        <intent>
+            <action android:name="com.kingwaytek.action" />
+        </intent>
         <package android:name="com.kingwaytek.a5i_3d.plus" />
+        <package android:name="com.kingwaytek.a5i_3d" />
+        <package android:name="com.kingwaytek.navikinga6" />
         <package android:name="com.kingwaytek.naviking3d" />
+        <package android:name="com.kingwaytek.naviking.n5" />
     </queries>
 
     <application

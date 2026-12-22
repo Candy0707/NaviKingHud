@@ -12,8 +12,8 @@ android {
         // 相容 7862 車機常見 Android 10~13 (API 29~33) 及更早版本
         minSdk = 23
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     buildTypes {
