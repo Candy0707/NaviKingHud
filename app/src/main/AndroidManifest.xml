@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Android 11 (API 30) 以上必須宣告目標套件，否則 bindService 會找不到導航王 -->
+    <queries>
+        <package android:name="com.kingwaytek.a5i_3d.plus" />
+        <package android:name="com.kingwaytek.naviking3d" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:label="NaviKing HUD 驗證器"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+    </application>
+</manifest>
