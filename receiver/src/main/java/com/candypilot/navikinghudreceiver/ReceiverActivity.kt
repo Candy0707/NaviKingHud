@@ -38,6 +38,7 @@ class ReceiverActivity : Activity(), UdpHudReceiverEngine.Listener {
     private lateinit var tvStatus: TextView
     private lateinit var tvSpeed: TextView
     private lateinit var tvSpeedLimit: TextView
+    private lateinit var tvHeading: TextView
     private lateinit var tvRoute: TextView
     private lateinit var tvRoad: TextView
     private lateinit var tvCameraBanner: TextView
@@ -174,6 +175,16 @@ class ReceiverActivity : Activity(), UdpHudReceiverEngine.Listener {
         speedRow.addView(tvSpeedLimit)
         hudCard.addView(speedRow)
 
+        // 車頭方位角顯示列（對應導航王 Code 26: heading_deg / heading_dir）
+        tvHeading = TextView(this).apply {
+            text = "方位：--° (--)"
+            setTextColor(Color.parseColor("#80D8FF"))
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 6, 0, 0)
+        }
+        hudCard.addView(tvHeading)
+
         tvRoute = TextView(this).apply {
             text = "轉向：等待導航資料..."
             setTextColor(Color.parseColor("#69F0AE"))
@@ -265,6 +276,8 @@ class ReceiverActivity : Activity(), UdpHudReceiverEngine.Listener {
 
         val speed = motion?.optInt("speed_kph", 0) ?: 0
         val limit = motion?.optInt("speed_limit_kph", 0) ?: 0
+        val headingDeg = motion?.optInt("heading_deg", -1) ?: -1
+        val headingDir = motion?.optString("heading_dir", "--") ?: "--"
         val roadName = motion?.optString("road_name", "") ?: ""
         val cityName = motion?.optString("city_name", "") ?: ""
 
@@ -280,7 +293,9 @@ class ReceiverActivity : Activity(), UdpHudReceiverEngine.Listener {
 
         val cameraText = buildList {
             if (fixedCam != null) {
-                add("固定測速: ${fixedCam.optString("camera")} (${fixedCam.optInt("dist_m")}m)")
+                val camLimit = fixedCam.optInt("limit_kph", 0)
+                val limitStr = if (camLimit > 0) "限速 ${camLimit} | " else ""
+                add("固定測速: ${fixedCam.optString("camera")} (${limitStr}距離 ${fixedCam.optInt("dist_m")}m)")
             }
             if (secCam != null) {
                 add(
@@ -304,8 +319,9 @@ class ReceiverActivity : Activity(), UdpHudReceiverEngine.Listener {
 
             tvSpeed.text = "$speed km/h"
             tvSpeedLimit.text = if (limit > 0) "速限 $limit" else "速限 --"
+            tvHeading.text = if (headingDeg >= 0) "方位：${headingDeg}° ($headingDir)" else "方位：--° (--)"
             tvRoute.text = routeText
-            tvRoad.text = "當前道路：$cityName $roadName"
+            tvRoad.text = "當前道路：${listOf(cityName, roadName).filter { it.isNotBlank() }.joinToString(" ")}"
             tvCameraBanner.text = cameraText
 
             if (frame.bitmap != null) {

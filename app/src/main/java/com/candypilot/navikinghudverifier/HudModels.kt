@@ -1,4 +1,4 @@
-package com.candypilot.NaviKingHud
+package com.candypilot.navikinghudverifier
 
 import android.graphics.Bitmap
 import android.os.Parcel
@@ -122,6 +122,13 @@ data class HudSectionCameraInfo(
 
 /**
  * 每次從導航王或模擬器產生的完整 HUD 快照資料
+ *
+ * v6 修正對照（依反編譯 SpeedDigit.java 與 com.kingwaytek.navi.h 驗證）：
+ * - currentSpeed        : Code 2  (ApiProxy_getInteger(4, 0)) 真實車速 (km/h)
+ * - roadSpeedLimit      : Code 8  (MM_GetCurrentRoadSpeed)    當前道路速限 (km/h)
+ * - headingDeg          : Code 26 (navi.h.a(true))            車頭方位角 (0~360 度)
+ * - fixedCameraAlert    : Code 9  (ApiProxy_getInteger(5, 0)) 測速警示狀態數值
+ * - fixedCameraLimitKph : Code 10 (ApiProxy_getInteger(7, 0)) 固定測速照相速限 (km/h)
  */
 data class HudSnapshot(
     val timestampMs: Long,
@@ -131,6 +138,7 @@ data class HudSnapshot(
     val isNavigating: Boolean,
     val currentSpeed: Int,
     val roadSpeedLimit: Int,
+    val headingDeg: Int,
     val currentRoadName: String,
     val cityName: String,
     val routeData: HudRouteData?,
@@ -140,6 +148,8 @@ data class HudSnapshot(
     val entryRemainDist: Int,
     val fixedCameraType: Int,
     val fixedCameraDist: Int,
+    val fixedCameraSpeedLimit: Int,
+    val fixedCameraAlert: Int,
     val sectionCameraInfo: HudSectionCameraInfo?,
     val aiCameraInfo: HudAiCameraInfo?,
     val junctionMode: Int,
@@ -163,6 +173,22 @@ data class HudImageMeta(
  * 將 HudSnapshot 序列化為純語意字串 JSON（不包含任何 mode / type 數字代號欄位）
  */
 object HudJsonSerializer {
+
+    // 對應 com.kingwaytek.navi.h.a 的八方位名稱表
+    private val HEADING_DIRECTIONS = arrayOf("北", "東北", "東", "東南", "南", "西南", "西", "西北")
+
+    /**
+     * 將車頭方位角 (0~360 度) 轉為中文八方位字串（與導航王 navi.h.a.b 邏輯完全一致）
+     */
+    fun mapHeadingDirection(rawDeg: Int): String {
+        val normalized = ((rawDeg % 360) + 360) % 360
+        var shifted = normalized + 22.5f
+        if (shifted >= 360.0f) {
+            shifted -= 360.0f
+        }
+        val idx = (shifted / 45.0f).toInt().coerceIn(0, HEADING_DIRECTIONS.lastIndex)
+        return HEADING_DIRECTIONS[idx]
+    }
 
     /**
      * 將路口圖原始整數代碼轉為可讀字串
@@ -232,7 +258,7 @@ object HudJsonSerializer {
         imageMeta: HudImageMeta?
     ): String {
         val root = JSONObject()
-        root.put("version", "1.0")
+        root.put("version", "1.1")
         root.put("seq", seq)
         root.put("ts_ms", snapshot.timestampMs)
         root.put("source", snapshot.source)
@@ -247,12 +273,14 @@ object HudJsonSerializer {
         }
         root.put("state", stateObj)
 
-        // 車速與當前道路資訊
+        // 車速、方位角與當前道路資訊（自動清理前後多餘空白）
         val motionObj = JSONObject().apply {
             put("speed_kph", snapshot.currentSpeed)
             put("speed_limit_kph", snapshot.roadSpeedLimit)
-            put("road_name", snapshot.currentRoadName)
-            put("city_name", snapshot.cityName)
+            put("heading_deg", snapshot.headingDeg)
+            put("heading_dir", mapHeadingDirection(snapshot.headingDeg))
+            put("road_name", snapshot.currentRoadName.trim())
+            put("city_name", snapshot.cityName.trim())
         }
         root.put("motion", motionObj)
 
@@ -261,7 +289,7 @@ object HudJsonSerializer {
             val routeObj = JSONObject().apply {
                 put("near_cross_dist_m", snapshot.routeData.nearCrossDist)
                 put("turn_icon", snapshot.routeData.turnResName)
-                put("next_road_name", snapshot.routeData.nextRoadName)
+                put("next_road_name", snapshot.routeData.nextRoadName.trim())
                 put("remain_dist_m", snapshot.remainDist)
                 put("remain_time_s", snapshot.remainTime)
                 put("eta_time", snapshot.etaTime)
@@ -272,11 +300,12 @@ object HudJsonSerializer {
             root.put("route", JSONObject.NULL)
         }
 
-        // 固定測速照相（-999 表示無測速）
+        // 固定測速照相（-999 表示無測速；一併附帶 Code 10 測速照相速限）
         if (snapshot.fixedCameraType != -999 && snapshot.fixedCameraDist > 0) {
             val fixedObj = JSONObject().apply {
                 put("camera", mapFixedCameraLabel(snapshot.fixedCameraType))
                 put("dist_m", snapshot.fixedCameraDist)
+                put("limit_kph", snapshot.fixedCameraSpeedLimit.coerceAtLeast(0))
             }
             root.put("fixed_camera", fixedObj)
         } else {

@@ -168,6 +168,7 @@ def format_frame_summary(seq: int, obj: dict, jpeg_bytes: Optional[bytes], sende
         f"ready={state.get('engine_ready')} nav={state.get('navigating')} "
         f"view={state.get('junction_view')} theme={state.get('theme')}",
         f"車速={motion.get('speed_kph')} km/h (速限 {motion.get('speed_limit_kph')}) | "
+        f"方位={motion.get('heading_deg')}° ({motion.get('heading_dir')}) | "
         f"道路={motion.get('city_name')} {motion.get('road_name')}",
     ]
 
@@ -177,7 +178,9 @@ def format_frame_summary(seq: int, obj: dict, jpeg_bytes: Optional[bytes], sende
             f"{route.get('next_road_name')} | 總剩餘={route.get('remain_dist_m')}m / {route.get('remain_time_s')}s"
         )
     if fixed_cam:
-        lines.append(f"固定測速: {fixed_cam.get('camera')} | 距離={fixed_cam.get('dist_m')}m")
+        cam_limit = fixed_cam.get('limit_kph', 0)
+        limit_str = f"限速={cam_limit} km/h | " if cam_limit else ""
+        lines.append(f"固定測速: {fixed_cam.get('camera')} | {limit_str}距離={fixed_cam.get('dist_m')}m")
     if sec_cam:
         lines.append(
             f"區間測速: {sec_cam.get('camera')} | 速限={sec_cam.get('limit_kph')} "

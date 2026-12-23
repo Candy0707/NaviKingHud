@@ -1,4 +1,4 @@
-package com.candypilot.NaviKingHud
+package com.candypilot.navikinghudverifier
 
 import android.content.ComponentName
 import android.content.Context
@@ -54,14 +54,17 @@ class NaviKingHudClient(
         private const val DESCRIPTOR_HUD_ADAPTER = "com.kingwaytek.service.HudAdapter"
         private const val DESCRIPTOR_UPDATE_CB = "com.kingwaytek.service.EngineUpdatePreSecond"
 
-        // HudAdapter Transaction Codes (嚴格對照反編譯後的 onTransact switch-case)
+        // HudAdapter Transaction Codes (嚴格對照反編譯後的 onTransact switch-case 與 SpeedDigit.java / navi.h)
         private const val TX_IS_ENGINE_READY = 1        // i2(): boolean
+        private const val TX_GET_CURRENT_SPEED = 2      // Y0(): int -> ApiProxy_getInteger(4, 0) 真實車速 (km/h)
         private const val TX_IS_GPS_ACTIVE = 3          // r2(): boolean
         private const val TX_IS_NAVIGATING = 4          // b0(): boolean
         private const val TX_GET_ROUTE_DATA = 5         // c2(): RouteData
         private const val TX_GET_AI_CAMERA = 6          // q2(): AiCameraInfo
         private const val TX_GET_SECTION_CAMERA = 7     // d0(): SectionCameraInfo
-        private const val TX_GET_ROAD_SPEED_LIMIT = 8   // Q1(): int
+        private const val TX_GET_ROAD_SPEED_LIMIT = 8   // Q1(): int -> MM_GetCurrentRoadSpeed() 道路速限
+        private const val TX_GET_FIXED_CAM_ALERT = 9    // i():  int -> ApiProxy_getInteger(5, 0) 測速警示狀態
+        private const val TX_GET_FIXED_CAM_LIMIT = 10   // p1(): int -> ApiProxy_getInteger(7, 0) 測速照相速限 (km/h)
         private const val TX_GET_JUNCTION_MODE = 13     // m0(): int (1=擴充視圖, 6=擬真路口圖)
         private const val TX_GET_ENTRY_REMAIN_DIST = 15 // m2(): int
         private const val TX_GET_EXT_VIEW_BITMAP = 16   // R0(): Bitmap
@@ -73,8 +76,8 @@ class NaviKingHudClient(
         private const val TX_GET_REMAIN_DIST = 22       // h0(): int
         private const val TX_GET_REMAIN_TIME = 23       // a2(): int
         private const val TX_GET_ETA_TIME = 24          // U(): int
-        private const val TX_REGISTER_CALLBACK = 25     // c0(EngineUpdatePreSecond): void
-        private const val TX_GET_CURRENT_SPEED = 26     // x0(): int
+        private const val TX_REGISTER_CALLBACK = 25     // c0(EngineUpdatePreSecond): void (保留註冊維持 HUD 活躍)
+        private const val TX_GET_HEADING_DEG = 26       // x0(): int -> navi.h.a(true) 車頭方位角 (0~360 度)
         private const val TX_GET_DISPLAY_MODE = 27      // G0(): int
     }
 
@@ -261,10 +264,14 @@ class NaviKingHudClient(
         val isEngineReady = transactBoolean(binder, TX_IS_ENGINE_READY)
         val isGpsActive = transactBoolean(binder, TX_IS_GPS_ACTIVE)
         val isNavigating = transactBoolean(binder, TX_IS_NAVIGATING)
-        val currentSpeed = transactInt(binder, TX_GET_CURRENT_SPEED)
-        val roadSpeedLimit = transactInt(binder, TX_GET_ROAD_SPEED_LIMIT)
-        val currentRoadName = transactString(binder, TX_GET_CURRENT_ROAD)
-        val cityName = transactString(binder, TX_GET_CITY_NAME)
+        // 依 SpeedDigit.java 規則防呆：車速小於 0 或大於 999 時歸零
+        val rawSpeed = transactInt(binder, TX_GET_CURRENT_SPEED)
+        val currentSpeed = if (rawSpeed in 0..999) rawSpeed else 0
+        val roadSpeedLimit = transactInt(binder, TX_GET_ROAD_SPEED_LIMIT).coerceAtLeast(0)
+        // Code 26 為車頭方位角 (0~360 度)
+        val headingDeg = ((transactInt(binder, TX_GET_HEADING_DEG) % 360) + 360) % 360
+        val currentRoadName = transactString(binder, TX_GET_CURRENT_ROAD).trim()
+        val cityName = transactString(binder, TX_GET_CITY_NAME).trim()
         val routeData = transactParcelable(binder, TX_GET_ROUTE_DATA) { HudRouteData.readFromParcel(it) }
         val remainDist = transactInt(binder, TX_GET_REMAIN_DIST)
         val remainTime = transactInt(binder, TX_GET_REMAIN_TIME)
@@ -272,6 +279,8 @@ class NaviKingHudClient(
         val entryRemainDist = transactInt(binder, TX_GET_ENTRY_REMAIN_DIST)
         val fixedCameraType = transactInt(binder, TX_GET_FIXED_CAM_TYPE, defaultValue = -999)
         val fixedCameraDist = transactInt(binder, TX_GET_FIXED_CAM_DIST)
+        val fixedCameraAlert = transactInt(binder, TX_GET_FIXED_CAM_ALERT)
+        val fixedCameraSpeedLimit = transactInt(binder, TX_GET_FIXED_CAM_LIMIT).coerceAtLeast(0)
         val sectionCameraInfo = transactParcelable(binder, TX_GET_SECTION_CAMERA) { HudSectionCameraInfo.readFromParcel(it) }
         val aiCameraInfo = transactParcelable(binder, TX_GET_AI_CAMERA) { HudAiCameraInfo.readFromParcel(it) }
         val junctionMode = transactInt(binder, TX_GET_JUNCTION_MODE, defaultValue = -1)
@@ -295,6 +304,7 @@ class NaviKingHudClient(
             isNavigating = isNavigating,
             currentSpeed = currentSpeed,
             roadSpeedLimit = roadSpeedLimit,
+            headingDeg = headingDeg,
             currentRoadName = currentRoadName,
             cityName = cityName,
             routeData = routeData,
@@ -304,6 +314,8 @@ class NaviKingHudClient(
             entryRemainDist = entryRemainDist,
             fixedCameraType = fixedCameraType,
             fixedCameraDist = fixedCameraDist,
+            fixedCameraSpeedLimit = fixedCameraSpeedLimit,
+            fixedCameraAlert = fixedCameraAlert,
             sectionCameraInfo = sectionCameraInfo,
             aiCameraInfo = aiCameraInfo,
             junctionMode = junctionMode,

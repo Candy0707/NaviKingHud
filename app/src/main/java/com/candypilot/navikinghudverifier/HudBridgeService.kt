@@ -1,4 +1,4 @@
-package com.candypilot.NaviKingHud
+package com.candypilot.navikinghudverifier
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -26,8 +26,9 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * 核心職責：
  * 1. 以 Foreground Service + START_STICKY 常駐，避免 7862 車機系統在切換 App 後將服務殺掉。
- * 2. 實機模式下背景每 3 秒自動偵測並綁定導航王 EngineService；一旦導航王啟動並就緒，自動接收每秒回呼並廣播 UDP。
- * 3. 支援「模擬器模式」開關，可直接以 1Hz 廣播模擬導航數據與 640x360 高品質路口圖，方便 PC / Comma 端先行測試。
+ * 2. 實機模式下背景每 3 秒自動偵測並綁定導航王 EngineService，並保留 Code 25 (EngineUpdatePreSecond) 註冊以維持 HUD 活躍。
+ * 3. 採用 10Hz (每 100ms) 主動輪詢排程器，實機與模擬器皆以 10Hz 廣播 JSON 與獨立高品質圖像分片。
+ * 4. 模擬器模式預設關閉（開機/啟動即自動跟隨導航王）。
  */
 class HudBridgeService : Service(), NaviKingHudClient.Listener {
 
@@ -54,14 +55,19 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
         private const val CHANNEL_ID = "naviking_hud_bridge_channel"
         private const val NOTIFICATION_ID = 5566
 
+        // 主動輪詢頻率：10Hz (100ms)
+        private const val POLL_INTERVAL_MS = 100L
+        // 通知列更新節流間隔：1000ms（避免 10Hz 頻繁呼叫 NotificationManager 被系統節流）
+        private const val NOTIFY_THROTTLE_MS = 1000L
+
         private const val PREF_NAME = "hud_bridge_prefs"
         private const val KEY_SIMULATOR = "simulator_enabled"
         private const val KEY_SEND_IMAGE = "send_image_enabled"
 
-        const val ACTION_START = "com.candypilot.NaviKingHud.ACTION_START"
-        const val ACTION_STOP = "com.candypilot.NaviKingHud.ACTION_STOP"
-        const val ACTION_SET_CONFIG = "com.candypilot.NaviKingHud.ACTION_SET_CONFIG"
-        const val ACTION_TRIGGER_SCAN = "com.candypilot.NaviKingHud.ACTION_TRIGGER_SCAN"
+        const val ACTION_START = "com.candypilot.navikinghudverifier.ACTION_START"
+        const val ACTION_STOP = "com.candypilot.navikinghudverifier.ACTION_STOP"
+        const val ACTION_SET_CONFIG = "com.candypilot.navikinghudverifier.ACTION_SET_CONFIG"
+        const val ACTION_TRIGGER_SCAN = "com.candypilot.navikinghudverifier.ACTION_TRIGGER_SCAN"
         const val EXTRA_SIMULATOR = "extra_simulator"
         const val EXTRA_SEND_IMAGE = "extra_send_image"
         const val EXTRA_REASON = "extra_reason"
@@ -74,7 +80,7 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
         @Volatile
         var currentState: BridgeRuntimeState = BridgeRuntimeState(
             serviceRunning = false,
-            simulatorEnabled = true,
+            simulatorEnabled = false, // 預設關閉模擬器，直接跟隨導航王
             sendImageEnabled = true,
             naviKingConnected = false,
             statusText = "背景服務尚未啟動",
@@ -173,24 +179,37 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
 
     private var watchdogTask: ScheduledFuture<*>? = null
-    private var simulatorTask: ScheduledFuture<*>? = null
+    private var pollingTask: ScheduledFuture<*>? = null
 
     private val seqGenerator = AtomicInteger(0)
-    private val isSimulatorEnabled = AtomicBoolean(true)
+    // 預設關閉模擬器，直接進入跟隨導航王模式
+    private val isSimulatorEnabled = AtomicBoolean(false)
     private val isSendImageEnabled = AtomicBoolean(true)
 
     @Volatile
     private var lastAutoBindAttemptMs: Long = 0L
+
+    @Volatile
+    private var lastNotifyUpdateMs: Long = 0L
+
+    @Volatile
+    private var lastEngineTickCount: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
         loadPrefs()
         hudClient = NaviKingHudClient(this, this)
         startForegroundInternal("背景服務啟動中...")
-        appendLog("HudBridgeService onCreate (UDP Broadcast Port=${UdpHudBroadcaster.DEFAULT_PORT})")
+        appendLog("HudBridgeService onCreate (10Hz 主動輪詢 | UDP Broadcast Port=${UdpHudBroadcaster.DEFAULT_PORT})")
         startWatchdogLoop()
-        syncSimulatorLoop()
-        publishState(status = "背景服務運作中（等待導航王或模擬器）")
+        startPollingLoop()
+        publishState(
+            status = if (isSimulatorEnabled.get()) {
+                "模擬器 10Hz 廣播中 (Port ${UdpHudBroadcaster.DEFAULT_PORT})"
+            } else {
+                "背景待機中，自動跟隨導航王 (10Hz)..."
+            }
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -206,12 +225,11 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
                 isSimulatorEnabled.set(sim)
                 isSendImageEnabled.set(img)
                 savePrefs(sim, img)
-                appendLog("更新設定：模擬模式=$sim, 高品質傳圖=$img")
-                syncSimulatorLoop()
+                appendLog("更新設定：模擬模式=$sim, 高品質傳圖=$img (10Hz)")
                 publishState(
-                    status = if (sim) "模擬器廣播中 (Port ${UdpHudBroadcaster.DEFAULT_PORT})"
-                    else if (hudClient.isConnected()) "已連線導航王，跟隨廣播中"
-                    else "背景待機中，自動跟隨導航王..."
+                    status = if (sim) "模擬器 10Hz 廣播中 (Port ${UdpHudBroadcaster.DEFAULT_PORT})"
+                    else if (hudClient.isConnected()) "已連線導航王，10Hz 跟隨廣播中"
+                    else "背景待機中，自動跟隨導航王 (10Hz)..."
                 )
             }
             ACTION_TRIGGER_SCAN -> {
@@ -241,7 +259,7 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
     override fun onDestroy() {
         super.onDestroy()
         watchdogTask?.cancel(true)
-        simulatorTask?.cancel(true)
+        pollingTask?.cancel(true)
         hudClient.unbind()
         broadcaster.close()
         scheduler.shutdownNow()
@@ -264,23 +282,16 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
     }
 
     override fun onTickCallbackReceived(tickCount: Long) {
-        // 只有在非模擬模式下，才由導航王每秒回呼觸發實機 UDP 廣播
-        if (isSimulatorEnabled.get()) return
-        scheduler.execute {
-            val snapshot = hudClient.fetchSnapshot(fetchBitmap = isSendImageEnabled.get()) ?: return@execute
-            // 跟隨導航王自動啟用：確認引擎已就緒才對外廣播，避免未開導航王時狂送空資料
-            if (!snapshot.isEngineReady) {
-                return@execute
-            }
-            dispatchSnapshot(snapshot)
-        }
+        // 保留 Code 25 (EngineUpdatePreSecond) 註冊以維持導航王 HUD 模組活躍；
+        // 實際資料拉取與 UDP 廣播統一由 10Hz (100ms) 主動輪詢排程器負責。
+        lastEngineTickCount = tickCount
     }
 
     override fun onLog(message: String) {
         appendLog(message)
     }
 
-    // ==================== 背景自動跟隨與模擬器排程 ====================
+    // ==================== 背景自動跟隨與 10Hz 主動輪詢排程 ====================
 
     /**
      * 每 3 秒巡檢一次導航王連線狀態：
@@ -307,29 +318,36 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
     }
 
     /**
-     * 依據模擬器開關動態啟停 1Hz 模擬廣播排程
+     * 統一的 10Hz (每 100ms) 主動輪詢與廣播排程器：
+     * - 模擬器開啟時：每 100ms 產生模擬幀並廣播。
+     * - 實機模式時：每 100ms 主動從導航王 HudAdapter 拉取最新數據，
+     *   僅在導航王引擎就緒 (isEngineReady == true) 時對外廣播。
      */
-    private fun syncSimulatorLoop() {
-        simulatorTask?.cancel(false)
-        simulatorTask = null
-        if (!isSimulatorEnabled.get()) return
-
-        simulatorTask = scheduler.scheduleWithFixedDelay({
+    private fun startPollingLoop() {
+        pollingTask?.cancel(false)
+        pollingTask = scheduler.scheduleWithFixedDelay({
             try {
-                if (!isSimulatorEnabled.get()) return@scheduleWithFixedDelay
-                val snap = simulator.nextSnapshot(includeImage = isSendImageEnabled.get())
-                dispatchSnapshot(snap)
+                val wantImg = isSendImageEnabled.get()
+                if (isSimulatorEnabled.get()) {
+                    val snap = simulator.nextSnapshot(includeImage = wantImg)
+                    dispatchSnapshot(snap)
+                } else if (hudClient.isConnected()) {
+                    val snap = hudClient.fetchSnapshot(fetchBitmap = wantImg) ?: return@scheduleWithFixedDelay
+                    if (snap.isEngineReady) {
+                        dispatchSnapshot(snap)
+                    }
+                }
             } catch (e: Exception) {
-                appendLog("模擬器排程例外: ${e.message}")
+                appendLog("10Hz 輪詢排程例外: ${e.message}")
             }
-        }, 0, 1, TimeUnit.SECONDS)
+        }, 100L, POLL_INTERVAL_MS, TimeUnit.MILLISECONDS)
     }
 
     /**
      * 統一的發送管線（實機與模擬器共用）：
      * 1. 產生遞增 seq
      * 2. 廣播 JSON + 獨立高品質圖像分片
-     * 3. 更新通知列與 UI 預覽
+     * 3. 節流更新通知列 (1Hz) 並即時通知 UI 預覽
      */
     private fun dispatchSnapshot(snapshot: HudSnapshot) {
         val seq = seqGenerator.incrementAndGet()
@@ -360,9 +378,9 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
 
         val targetDesc = result.targetAddresses.joinToString(", ")
         val statusMsg = if (snapshot.source == "simulator") {
-            "模擬廣播中 | seq=$seq | Port ${UdpHudBroadcaster.DEFAULT_PORT}"
+            "模擬 10Hz 廣播中 | seq=$seq | Port ${UdpHudBroadcaster.DEFAULT_PORT}"
         } else {
-            "導航王廣播中 | seq=$seq | Port ${UdpHudBroadcaster.DEFAULT_PORT}"
+            "導航王 10Hz 廣播中 | seq=$seq | Tick=$lastEngineTickCount"
         }
 
         currentState = BridgeRuntimeState(
@@ -378,7 +396,12 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
             lastBroadcastTargets = targetDesc
         )
 
-        updateNotification(statusMsg)
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastNotifyUpdateMs >= NOTIFY_THROTTLE_MS) {
+            lastNotifyUpdateMs = nowMs
+            updateNotification(statusMsg)
+        }
+
         notifyObserversState()
         for (obs in observers) {
             obs.onSnapshotUpdated(snapshot, seq, jsonPreview)
@@ -409,7 +432,7 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
                 "NaviKing HUD 背景廣播服務",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "保持與導航王連線並透過 UDP 廣播 HUD 資訊給 Comma 裝置"
+                description = "保持與導航王連線並以 10Hz 透過 UDP 廣播 HUD 資訊給 Comma 裝置"
             }
             nm.createNotificationChannel(channel)
         }
@@ -432,7 +455,7 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
         }
 
         return builder
-            .setContentTitle("NaviKing HUD Bridge (UDP 5566)")
+            .setContentTitle("NaviKing HUD Bridge (10Hz | UDP 5566)")
             .setContentText(contentText)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentIntent(pendingIntent)
@@ -466,7 +489,8 @@ class HudBridgeService : Service(), NaviKingHudClient.Listener {
 
     private fun loadPrefs() {
         val prefs = getSharedPreferences(PREF_NAME, MODE_PRIVATE)
-        isSimulatorEnabled.set(prefs.getBoolean(KEY_SIMULATOR, true))
+        // 預設關閉模擬模式，安裝後直接自動跟隨導航王
+        isSimulatorEnabled.set(prefs.getBoolean(KEY_SIMULATOR, false))
         isSendImageEnabled.set(prefs.getBoolean(KEY_SEND_IMAGE, true))
     }
 

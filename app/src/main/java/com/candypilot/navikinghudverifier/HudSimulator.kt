@@ -1,4 +1,4 @@
-package com.candypilot.NaviKingHud
+package com.candypilot.navikinghudverifier
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -27,26 +27,32 @@ class HudSimulator {
     )
 
     /**
-     * 產生下一秒的模擬 HudSnapshot 與高品質路口圖
+     * 產生下一幀 (10Hz / 每 100ms) 的模擬 HudSnapshot 與高品質路口圖
      */
     fun nextSnapshot(includeImage: Boolean): HudSnapshot {
         step += 1
-        val scenarioIdx = (step / 20) % scenarios.size
+        val sec = step / 10
+        val scenarioIdx = (step / 200) % scenarios.size
         val (turnIcon, nextRoad, currentRoad) = scenarios[scenarioIdx]
 
-        // 路口距離從 400m 每秒遞減 20m，到 0 後切下一個路口
-        val distToTurn = 400 - ((step % 20) * 20)
-        val remainDist = (5400 - (step * 18)).coerceAtLeast(100)
+        // 10Hz 平滑遞減：路口距離從 400m 每 100ms 遞減 2m (20 m/s)，20 秒切換下一個路口
+        val distToTurn = (400 - ((step % 200) * 2)).coerceAtLeast(0)
+        val remainDist = (5400 - (step * 2)).coerceAtLeast(100)
         val remainTime = (remainDist / 15).coerceAtLeast(10)
-        val speed = 55 + ((step * 3) % 22)
+        val speed = 55 + ((sec * 3) % 22)
         val speedLimit = if (scenarioIdx == 3) 100 else 70
+        // 模擬平滑變化的車頭方位角 (0~359 度)
+        val headingDeg = (step * 2) % 360
 
-        // 輪流模擬固定測速、區間測速、科技執法三種情境，方便 PC 端一次驗完所有欄位
-        val cameraCycle = (step / 10) % 3
+        // 每 10 秒輪流模擬固定測速、區間測速、科技執法三種情境，方便 Receiver / PC 端一次驗完所有欄位
+        val cameraCycle = (step / 100) % 3
         val fixedCamType = if (cameraCycle == 0) 1 else -999
-        val fixedCamDist = if (cameraCycle == 0) 350 - ((step % 10) * 30) else 0
+        val fixedCamDist = if (cameraCycle == 0) (350 - ((step % 100) * 3)).coerceAtLeast(10) else 0
+        val fixedCamLimit = if (cameraCycle == 0) 60 else 0
+        val fixedCamAlert = if (cameraCycle == 0) 1 else 0
 
         val sectionCam = if (cameraCycle == 1) {
+            val avgSpd = 66 + (sec % 7)
             HudSectionCameraInfo(
                 startX = 0,
                 startY = 0,
@@ -55,16 +61,16 @@ class HudSimulator {
                 type = 1,
                 limit = 70,
                 remainDistanceToStart = 0.0,
-                remainDistanceToEnd = (1200 - (step % 10) * 100).toDouble(),
+                remainDistanceToEnd = (1200 - (step % 100) * 10).coerceAtLeast(10).toDouble(),
                 sectionDistance = 2000.0,
                 enteringTime = 0.0,
                 minTravelTime = 102,
                 legalTravelTime = 102,
-                travelTime = 45 + (step % 10),
-                averageSpeed = 66 + (step % 7),
+                travelTime = 45 + (sec % 10),
+                averageSpeed = avgSpd,
                 advisorySpeed = 68,
                 isTunnelMode = false,
-                isSpeeding = (66 + (step % 7)) > 70
+                isSpeeding = avgSpd > 70
             )
         } else {
             null
@@ -72,7 +78,7 @@ class HudSimulator {
 
         val aiCam = if (cameraCycle == 2) {
             HudAiCameraInfo(
-                remainDist = (280 - (step % 10) * 25).toDouble(),
+                remainDist = (280 - (step % 100) * 2).coerceAtLeast(10).toDouble(),
                 endX = 0.0,
                 endY = 0.0,
                 type = 2,
@@ -103,6 +109,7 @@ class HudSimulator {
             isNavigating = true,
             currentSpeed = speed,
             roadSpeedLimit = speedLimit,
+            headingDeg = headingDeg,
             currentRoadName = currentRoad,
             cityName = "高雄市 楠梓區",
             routeData = HudRouteData(
@@ -116,6 +123,8 @@ class HudSimulator {
             entryRemainDist = if (scenarioIdx == 2) distToTurn else 0,
             fixedCameraType = fixedCamType,
             fixedCameraDist = fixedCamDist,
+            fixedCameraSpeedLimit = fixedCamLimit,
+            fixedCameraAlert = fixedCamAlert,
             sectionCameraInfo = sectionCam,
             aiCameraInfo = aiCam,
             junctionMode = 6,

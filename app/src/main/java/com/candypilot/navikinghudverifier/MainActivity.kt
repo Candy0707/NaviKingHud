@@ -1,4 +1,4 @@
-package com.candypilot.NaviKingHud
+package com.candypilot.navikinghudverifier
 
 import android.Manifest
 import android.app.Activity
@@ -180,7 +180,7 @@ class MainActivity : Activity(), HudBridgeService.UiObserver {
         }
 
         cbSimulator = CheckBox(this).apply {
-            text = "內建模擬模式 (1Hz)"
+            text = "內建模擬模式 (10Hz)"
             setTextColor(Color.WHITE)
             setOnCheckedChangeListener { _, isChecked ->
                 if (!suppressCheckEvents) {

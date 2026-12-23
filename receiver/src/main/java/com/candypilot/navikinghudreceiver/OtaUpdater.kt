@@ -3,6 +3,8 @@ package com.candypilot.navikinghudreceiver
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -16,11 +18,13 @@ import java.net.URL
 import java.util.concurrent.Executors
 
 /**
- * GitHub Releases OTA 自動更新器
+ * GitHub Releases OTA 自動更新器 (v6 強化套件一致性防護)
  *
  * 透過 BuildConfig.GITHUB_REPO 查詢 `/releases/latest`，
  * 比對遠端 tag_name 與本機 BuildConfig.VERSION_NAME，
- * 若有新版即下載對應前綴（BuildConfig.OTA_ASSET_PREFIX）的 APK 並透過 FileProvider 喚起安裝。
+ * 下載對應前綴（BuildConfig.OTA_ASSET_PREFIX）的 APK 後，
+ * 安裝前強制使用 PackageManager.getPackageArchiveInfo() 驗證 packageName 一致性與 versionCode，
+ * 避免誤裝不同套件名導致變成第二個新 App。
  */
 class OtaUpdater(
     private val activity: Activity,
@@ -52,12 +56,15 @@ class OtaUpdater(
             return
         }
 
-        onLog("開始檢查 OTA 更新 ($repo, 目前版本 v${BuildConfig.VERSION_NAME})...")
+        onLog(
+            "開始檢查 OTA 更新 ($repo, 本機 pkg=${activity.packageName}, " +
+                "v${BuildConfig.VERSION_NAME} / code=${BuildConfig.VERSION_CODE})..."
+        )
         executor.execute {
             try {
                 val info = fetchLatestRelease(repo, BuildConfig.OTA_ASSET_PREFIX)
                 if (info == null) {
-                    onLog("OTA 檢查完成：未找到對應的 APK Release Asset")
+                    onLog("OTA 檢查完成：未找到前綴 [${BuildConfig.OTA_ASSET_PREFIX}] 的 APK Asset")
                     return@execute
                 }
 
@@ -184,7 +191,47 @@ class OtaUpdater(
                     conn.disconnect()
                 }
 
-                onLog("OTA 下載完成 (${apkFile.length()} bytes)，喚起系統安裝程式...")
+                // 安裝前強制驗證下載回來的 APK 套件名稱與版本號，防止誤裝成新 App
+                val archiveInfo = getPackageArchiveInfoCompat(apkFile.absolutePath)
+                if (archiveInfo == null) {
+                    val msg = "OTA 驗證失敗：無法解析下載的 APK 檔案 (${apkFile.name})"
+                    onLog(msg)
+                    activity.runOnUiThread { Toast.makeText(activity, msg, Toast.LENGTH_LONG).show() }
+                    return@execute
+                }
+
+                val apkPkg = archiveInfo.packageName
+                val apkVerName = archiveInfo.versionName ?: "unknown"
+                val apkVerCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    archiveInfo.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION")
+                    archiveInfo.versionCode.toLong()
+                }
+
+                onLog(
+                    "OTA APK 驗證：下載 pkg=$apkPkg (v$apkVerName / code=$apkVerCode) " +
+                        "vs 本機 pkg=${activity.packageName} (v${BuildConfig.VERSION_NAME} / code=${BuildConfig.VERSION_CODE})"
+                )
+
+                if (apkPkg != activity.packageName) {
+                    val mismatch = "OTA 套件名稱不符，已攔截安裝！下載=$apkPkg，本機=${activity.packageName}"
+                    onLog(mismatch)
+                    activity.runOnUiThread {
+                        AlertDialog.Builder(activity)
+                            .setTitle("OTA 套件不符")
+                            .setMessage(mismatch)
+                            .setPositiveButton("確定", null)
+                            .show()
+                    }
+                    return@execute
+                }
+
+                if (apkVerCode <= BuildConfig.VERSION_CODE.toLong()) {
+                    onLog("警告：下載 APK 的 versionCode ($apkVerCode) 未大於本機 (${BuildConfig.VERSION_CODE})，仍繼續喚起安裝程式")
+                }
+
+                onLog("OTA 驗證通過 (${apkFile.length()} bytes)，喚起系統覆蓋安裝...")
                 activity.runOnUiThread {
                     installApk(apkFile)
                 }
@@ -195,6 +242,16 @@ class OtaUpdater(
                     Toast.makeText(activity, err, Toast.LENGTH_LONG).show()
                 }
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getPackageArchiveInfoCompat(apkPath: String): PackageInfo? {
+        val pm = activity.packageManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkPath, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            pm.getPackageArchiveInfo(apkPath, 0)
         }
     }
 
